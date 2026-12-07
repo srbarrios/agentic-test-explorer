@@ -25,6 +25,7 @@ from agentic_explorer.reporting import (
 )
 from agentic_explorer.runtime.retry import with_retry
 from agentic_explorer.runtime.tracing import TraceWriter
+from agentic_explorer.tools.browser.digest import unseen_targets
 from agentic_explorer.tools.browser.engine import get_action_tape
 from agentic_explorer.tools.browser.provenance import record_auth_if_changed, write_provenance
 from agentic_explorer.ui import state_emitter
@@ -259,7 +260,7 @@ async def run_mission(
     memory_errors = memory_health.count_since(memory_mark)
     append_action_tape_summary(
         thread_id, tape_len=len(tape), bugs_count=len(bugs_found), memory_errors=memory_errors,
-        uncertain_count=len(uncertain),
+        uncertain_count=len(uncertain), unseen_targets=unseen_targets(tape),
     )
     return MissionResult(
         thread_id=thread_id, bugs=bugs_found, paths=explored_paths, tape_len=len(tape),

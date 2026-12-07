@@ -38,7 +38,7 @@ from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import tool
 from playwright.async_api import Page
 
-from agentic_explorer.tools.browser import session
+from agentic_explorer.tools.browser import digest, session
 from agentic_explorer.tools.browser.provenance import load_provenance
 from agentic_explorer.tools.browser.redaction import is_sensitive_selector, redact_params
 from agentic_explorer.tools.browser.session import LOGIN_PATH_PATTERN
@@ -50,6 +50,9 @@ from agentic_explorer.utils import console
 # instead of waiting for the whole-test timeout.
 ACTION_TIMEOUT_MS = 5000
 NAVIGATION_TIMEOUT_MS = 15000
+
+# How many of the extracted elements the agent is shown (the page digest); see digest.py.
+_DIGEST_MAX_ELEMS = 80
 
 _NO_ASSERTION_NOTE = (
     "This spec replays the recorded steps but asserts no symptom: passing does NOT mean the bug is fixed."
@@ -248,7 +251,7 @@ async def extract_dom_snapshot(page: Page, limit: int = 150) -> Dict[str, Any]:
         return {"url": url, "title": title, "source": "error", "elements": [], "error": str(exc)}
 
 
-def _format_snapshot_for_llm(snap: Dict[str, Any], max_elems: int = 80) -> str:
+def _format_snapshot_for_llm(snap: Dict[str, Any], max_elems: int = _DIGEST_MAX_ELEMS) -> str:
     lines = [
         f"URL: {snap.get('url', '')}",
         f"TITLE: {snap.get('title', '')}",
@@ -496,6 +499,12 @@ def get_browser_command_tool(page: Page):
         if selector_error:
             return f"STATUS: ERROR\nERROR: {selector_error}"
 
+        # What the agent had been shown when it chose this selector (the digest returned by the
+        # previous command or by get_dom_snapshot); see digest.py.
+        shown = digest.current(thread_id)
+        selector = params.get("selector")
+        in_shown = digest.in_digest(str(selector), shown["text"] if shown else None) if selector else None
+
         err: Optional[str] = None
         res: Optional[str] = None
         try:
@@ -546,6 +555,13 @@ def get_browser_command_tool(page: Page):
             entry["auth_required"] = True
         if effect is not None:
             entry["effect"] = effect
+        if in_shown is not None:
+            entry["in_digest"] = in_shown
+            entry["digest"] = {"shown": shown["shown"] if shown else 0, "total": shown["total"] if shown else 0}
+        total_elements = len(snap.get("elements", []))
+        digest.remember(
+            thread_id, snapshot_text, shown=min(total_elements, _DIGEST_MAX_ELEMS), total=total_elements,
+        )
         _append_tape(thread_id, entry)
         if session_lost:
             session.request_stop()
@@ -586,11 +602,15 @@ def get_browser_command_tool(page: Page):
 def get_dom_snapshot_tool(page: Page):
     """Read-only DOM digest tool (does NOT record to the tape)."""
     @tool
-    async def get_dom_snapshot() -> str:
+    async def get_dom_snapshot(config: RunnableConfig) -> str:
         """Return a compact DOM snapshot of the current page (URL, title, interactive
         elements with selectors). Use this to *see* before emitting a command."""
+        thread_id = config.get("configurable", {}).get("thread_id", "default")
         snap = await extract_dom_snapshot(page)
-        return _format_snapshot_for_llm(snap, max_elems=80)
+        text = _format_snapshot_for_llm(snap, max_elems=_DIGEST_MAX_ELEMS)
+        total = len(snap.get("elements", []))
+        digest.remember(thread_id, text, shown=min(total, _DIGEST_MAX_ELEMS), total=total)
+        return text
     return get_dom_snapshot
 
 
@@ -618,6 +638,14 @@ def _tape_entry_to_ts(
         err = str(entry.get("error", "Unknown Error"))
         err_multiline_safe = err.replace("\n", "\n  //   ")
         prefix = f"  // FAILED AT RECORD TIME (kept to reproduce error): {entry.get('action')} {json.dumps(entry.get('params'))}\n  //   Error: {err_multiline_safe}\n"
+    if entry.get("in_digest") is False:
+        # The model chose this selector without having seen the element (beyond the digest cap, or
+        # guessed): a reader of the spec should know it replays something the agent never saw.
+        seen = entry.get("digest") or {}
+        prefix += (
+            "  // NOTE: this selector was NOT in the digest the agent was shown "
+            f"({seen.get('shown', 0)} of {seen.get('total', 0)} elements)\n"
+        )
     a = entry["action"]
     p = entry.get("params") or {}
     if a == "navigate":
