@@ -814,27 +814,17 @@ _BRITTLE_SELECTOR_PATTERNS = re.compile(r"""
 
 ### Extraccion del DOM (Snapshot)
 
-Para que el agente "vea" la pagina, el motor extrae un snapshot compacto del DOM usando dos estrategias (engine.py):
+Para que el agente "vea" la pagina, el motor extrae un resumen compacto con un **recorrido del DOM podado en JavaScript** (`extract_dom_snapshot` en engine.py). Omite `<script>`, `<style>`, el interior de `<svg>` y los elementos invisibles, y conserva los elementos interactivos (botones, enlaces, inputs, selects, summaries), cualquier cosa con atributo `data-test-subj` y el texto visible corto. Extrae hasta 150 elementos y el agente recibe los 80 primeros (ver *Lo que vio el agente*), una linea por cada uno:
 
-#### Estrategia primaria: Arbol de Accesibilidad de Playwright
-
-```python
-ax_root = await page.accessibility.snapshot(interesting_only=True)
+```
+* [4] <button> role=None sel='html > body > div.toolbar > button:nth-of-type(1)' label='save'
+* [5] <button> role=None sel='html > body > div.toolbar > button.icon-btn:nth-of-type(2)' label='' NO_ACCESSIBLE_NAME
+- [3] <div> role=None sel='html > body > div.toolbar' label='Save ×'
 ```
 
-Playwright proporciona un **arbol de accesibilidad** que ya filtra scripts, estilos y elementos invisibles. Solo muestra lo que un usuario real (o un lector de pantalla) puede percibir.
+`*` marca los elementos interactivos. El `sel=` que se muestra es solo orientativo: los selectores posicionales como `:nth-of-type` se rechazan si el agente intenta usarlos. `NO_ACCESSIBLE_NAME` se describe en *Elementos sin nombre accesible*.
 
-Ejemplo de salida:
-```
-* [0] role=link name='Home'
-* [1] role=button name='Search'
-* [2] role=textbox name='Email' value='user@example.com'
-- [3] role=heading name='Welcome back'
-```
-
-#### Estrategia fallback: DOM Walk con JavaScript
-
-Si el arbol de accesibilidad falla (por ejemplo, por restricciones del navegador), se ejecuta un script JavaScript que recorre el DOM filtrando tags no utiles (`<script>`, `<style>`, `<svg>`, etc.).
+> **Por que no el arbol de accesibilidad?** Versiones anteriores probaban primero el arbol de accesibilidad de Playwright y caian a este recorrido. Esa via llamaba a `page.accessibility.snapshot()`, una API que no existe en la serie `playwright~=1.58` fijada, asi que nunca podia ejecutarse y todos los resumenes ya eran el recorrido del DOM. Se elimino en vez de documentarla como primaria. Portarla a `locator.aria_snapshot()` quitaria los selectores del resumen, lo que cambia lo que ve el agente, y no se hizo.
 
 ### Action Tape: Registro Inmutable
 

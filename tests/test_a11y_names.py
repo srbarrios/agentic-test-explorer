@@ -46,21 +46,6 @@ def test_a_page_where_every_element_has_a_name_has_no_a11y_line():
     assert "accessible name" not in engine._format_snapshot_for_llm(_snap(_el("button#ok", label="OK")))
 
 
-def test_the_accessibility_tree_form_marks_empty_names_on_interactive_roles():
-    ax = _snap(
-        {"role": "button", "name": "", "depth": 1},
-        {"role": "button", "name": "Save", "depth": 1},
-        {"role": "heading", "name": "", "depth": 1},      # not interactive: nothing to name
-        {"role": "link", "name": None, "depth": 1},
-        source="accessibility_tree",
-    )
-    lines = engine._format_snapshot_for_llm(ax).splitlines()
-    marked = [line for line in lines if line.rstrip().endswith(MARK)]
-    assert len(marked) == 2
-    assert any("role=button" in line for line in marked) and any("role=link" in line for line in marked)
-    assert not any("role=heading" in line for line in marked)
-
-
 # --- the detection in a real browser (skipped where Chromium is not installed) --------------------
 
 PAGE = """<!doctype html><html lang="en"><body>

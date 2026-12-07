@@ -185,7 +185,7 @@ The framework is configured through three user-supplied files (templates ship as
 * **Record-and-Translate Browser Tools** (`src/agentic_explorer/tools/browser/engine.py`):
     * `execute_browser_command` — dispatches a JSON intent to Playwright, records to the
       Action Tape, and returns the resulting DOM snapshot.
-    * `get_dom_snapshot` — read-only Accessibility Tree / JS DOM digest; does **not** write to
+    * `get_dom_snapshot` — read-only digest from a pruned JS DOM walk; does **not** write to
       the tape.
     * `generate_reproduction_spec` — translates the Action Tape into a `reproduction_*.spec.ts`
       Playwright script. Optional `observed` / `expected` arguments turn the last successful

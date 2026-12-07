@@ -106,9 +106,9 @@ def _append_tape(thread_id: str, entry: Dict[str, Any]) -> None:
 # ---------------------------------------------------------
 # DOM snapshot extraction
 # ---------------------------------------------------------
-# Strategy: prefer Playwright's native Accessibility Tree (already strips
-# scripts/styles/SVGs and reflects only perceivable/interactable nodes).
-# Fall back to a pruned JS DOM walk that explicitly skips non-content tags.
+# The digest comes from a pruned JS DOM walk that explicitly skips non-content tags.
+# (Playwright's accessibility-tree API, which this used to try first, does not exist in the pinned
+# playwright~=1.58 line, so that path could never run; see tests/test_digest_source.py.)
 
 # Tags that are never useful to an agent — skipped during the JS walk.
 _SKIP_TAGS = frozenset([
@@ -207,42 +207,10 @@ _DOM_SNAPSHOT_JS = r"""
 """
 
 
-def _flatten_ax_tree(
-    node: Dict[str, Any],
-    out: List[Dict[str, Any]],
-    limit: int,
-    depth: int = 0,
-) -> None:
-    """Recursively flatten Playwright's accessibility tree into a list."""
-    if len(out) >= limit or not node:
-        return
-    role = node.get("role", "")
-    name = (node.get("name") or "").strip()
-    value = (node.get("value") or "")
-    # Skip purely structural or invisible nodes with no useful label
-    if role in ("none", "presentation", "generic") and not name:
-        for child in node.get("children") or []:
-            _flatten_ax_tree(child, out, limit, depth + 1)
-        return
-    out.append({
-        "role": role,
-        "name": name[:120] if name else None,
-        "value": str(value)[:80] if value else None,
-        "depth": depth,
-    })
-    for child in node.get("children") or []:
-        _flatten_ax_tree(child, out, limit, depth + 1)
-
-
 async def extract_dom_snapshot(page: Page, limit: int = 150) -> Dict[str, Any]:
-    """Return a compact DOM digest usable by an LLM.
-
-    Primary path: Playwright's Accessibility Tree — already excludes scripts,
-    styles, SVG internals, and hidden nodes.  This is the smallest faithful
-    representation of what a user can see and interact with.
-
-    Fallback: a JS DOM walk that explicitly skips non-content tags.
-    """
+    """Return a compact DOM digest usable by an LLM: a JS DOM walk that skips non-content tags
+    (script, style, svg internals), invisible elements and anything that is neither interactive,
+    test-id'd nor short visible text."""
     url = page.url if page else ""
     title = ""
     try:
@@ -250,22 +218,7 @@ async def extract_dom_snapshot(page: Page, limit: int = 150) -> Dict[str, Any]:
     except Exception:
         pass
 
-    # --- Primary: Accessibility Tree ---
-    try:
-        ax_root = await page.accessibility.snapshot(interesting_only=True)
-        if ax_root:
-            elements: List[Dict[str, Any]] = []
-            _flatten_ax_tree(ax_root, elements, limit)
-            return {
-                "url": url,
-                "title": title,
-                "source": "accessibility_tree",
-                "elements": elements,
-            }
-    except Exception:
-        pass  # fall through to JS DOM walk
-
-    # --- Fallback: pruned JS DOM walk ---
+    # Pruned JS DOM walk.
     try:
         snap = await page.evaluate(
             _DOM_SNAPSHOT_JS,
@@ -280,9 +233,6 @@ async def extract_dom_snapshot(page: Page, limit: int = 150) -> Dict[str, Any]:
 # An interactive element with none of these has no accessible name: a screen reader announces just
 # "button". The digest marks it so the agent reports it (an accessibility finding) instead of skipping it.
 NO_NAME_MARK = "NO_ACCESSIBLE_NAME"
-_AX_INTERACTIVE_ROLES = (
-    "button", "link", "textbox", "checkbox", "radio", "combobox", "listbox", "menuitem", "tab", "switch",
-)
 
 
 def _format_snapshot_for_llm(snap: Dict[str, Any], max_elems: int = _DIGEST_MAX_ELEMS) -> str:
@@ -294,36 +244,20 @@ def _format_snapshot_for_llm(snap: Dict[str, Any], max_elems: int = _DIGEST_MAX_
     if snap.get("error"):
         lines.append(f"SNAPSHOT_ERROR: {snap['error']}")
     elements = snap.get("elements", [])[:max_elems]
-    source = snap.get("source", "")
-
-    def _nameless(e: Dict[str, Any]) -> bool:
-        if source == "accessibility_tree":
-            return e.get("role", "") in _AX_INTERACTIVE_ROLES and not (e.get("name") or "").strip()
-        return bool(e.get("noName"))
-
-    nameless_count = sum(1 for e in elements if _nameless(e))
+    nameless_count = sum(1 for e in elements if e.get("noName"))
     if nameless_count:
         lines.append(
             f"A11Y: {nameless_count} interactive element(s) have no accessible name "
             f"(marked {NO_NAME_MARK} below)"
         )
     for i, e in enumerate(elements):
-        flag = f" {NO_NAME_MARK}" if _nameless(e) else ""
-        if source == "accessibility_tree":
-            indent = "  " * e.get("depth", 0)
-            role = e.get("role", "")
-            name = e.get("name") or ""
-            value = e.get("value") or ""
-            marker = "*" if role in _AX_INTERACTIVE_ROLES else "-"
-            val_part = f" value={value!r}" if value else ""
-            lines.append(f"{indent}{marker} [{i}] role={role} name={name!r}{val_part}{flag}")
-        else:
-            marker = "*" if e.get("interactive") else "-"
-            label = e.get("testSubj") or e.get("name") or e.get("id") or e.get("text") or ""
-            lines.append(
-                f"{marker} [{i}] <{e.get('tag', '')}> role={e.get('role')} "
-                f"sel={e.get('selector')!r} label={label!r}{flag}"
-            )
+        flag = f" {NO_NAME_MARK}" if e.get("noName") else ""
+        marker = "*" if e.get("interactive") else "-"
+        label = e.get("testSubj") or e.get("name") or e.get("id") or e.get("text") or ""
+        lines.append(
+            f"{marker} [{i}] <{e.get('tag', '')}> role={e.get('role')} "
+            f"sel={e.get('selector')!r} label={label!r}{flag}"
+        )
     if len(snap.get("elements", [])) > max_elems:
         lines.append(f"... (+{len(snap['elements']) - max_elems} more elements truncated)")
     return "\n".join(lines)
