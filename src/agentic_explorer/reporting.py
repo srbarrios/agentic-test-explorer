@@ -173,8 +173,14 @@ def append_findings_section(
 
 def append_action_tape_summary(
     thread_id: str, *, tape_len: int, bugs_count: int, memory_errors: int = 0, uncertain_count: int = 0,
+    unseen_targets: int = 0,
 ) -> None:
     path = os.path.join(report_dir(thread_id), "test_report.md")
+    unseen_line = (
+        f"- **Steps on elements outside the agent's digest:** {unseen_targets} — the model chose those selectors "
+        "without having seen the element (beyond the digest cap, or guessed); a spec replays them as recorded.\n"
+        if unseen_targets else ""
+    )
     uncertain_line = (
         f"- **Not determined:** {uncertain_count} (listed apart, not counted as bugs)\n" if uncertain_count else ""
     )
@@ -189,6 +195,7 @@ def append_action_tape_summary(
             f"- **Recorded steps:** {tape_len}\n"
             f"- **Bugs captured:** {bugs_count}\n"
             f"{uncertain_line}"
+            f"{unseen_line}"
             f"{memory_line}"
             f"- **Tape log:** `action_tape.jsonl`\n"
             f"- **Reproductions:** any `reproduction_*.spec.ts` in this folder can be run with `npx playwright test`.\n"
