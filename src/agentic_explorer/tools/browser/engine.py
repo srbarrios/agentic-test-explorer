@@ -147,6 +147,31 @@ _DOM_SNAPSHOT_JS = r"""
     }
     return parts.join(' > ');
   };
+  const textOf = (el) => (el.innerText || el.textContent || '').trim().replace(/\s+/g, ' ');
+  // Interactive elements a screen reader has to announce by name.
+  const needsName = (el, tag, role) => {
+    if (tag === 'button' || tag === 'select' || tag === 'textarea') return true;
+    if (tag === 'a') return el.hasAttribute('href');
+    if (tag === 'input') return (el.getAttribute('type') || 'text').toLowerCase() !== 'hidden';
+    return role === 'button' || role === 'link' || role === 'tab' || role === 'menuitem';
+  };
+  // aria-label, aria-labelledby, a <label>, title, alt, value, placeholder or visible text.
+  const hasName = (el, tag) => {
+    if ((el.getAttribute('aria-label') || '').trim()) return true;
+    const by = el.getAttribute('aria-labelledby');
+    if (by && by.split(/\s+/).some((id) => { const n = document.getElementById(id); return n && textOf(n); })) return true;
+    if ((el.getAttribute('title') || '').trim()) return true;
+    if (el.labels && Array.from(el.labels).some((l) => textOf(l))) return true;
+    if (tag === 'input') {
+      const type = (el.getAttribute('type') || 'text').toLowerCase();
+      if (type === 'submit' || type === 'button' || type === 'reset') return !!(el.value || '').trim();
+      if (type === 'image') return !!(el.getAttribute('alt') || '').trim();
+      return !!(el.getAttribute('placeholder') || '').trim();
+    }
+    if (tag !== 'select' && tag !== 'textarea' && textOf(el)) return true;
+    return Array.from(el.querySelectorAll('img[alt], [role="img"][aria-label]'))
+      .some((n) => (n.getAttribute('alt') || n.getAttribute('aria-label') || '').trim());
+  };
   const out = [];
   const all = document.querySelectorAll('*');
   for (const el of all) {
@@ -169,7 +194,8 @@ _DOM_SNAPSHOT_JS = r"""
       testSubj: testSubj || null,
       text: hasText ? textRaw.slice(0, 120) : null,
       selector: cssPath(el),
-      interactive: isBtnLike
+      interactive: isBtnLike,
+      noName: (isBtnLike && needsName(el, tag, role) && !hasName(el, tag)) ? true : null
     });
   }
   return {
@@ -251,6 +277,14 @@ async def extract_dom_snapshot(page: Page, limit: int = 150) -> Dict[str, Any]:
         return {"url": url, "title": title, "source": "error", "elements": [], "error": str(exc)}
 
 
+# An interactive element with none of these has no accessible name: a screen reader announces just
+# "button". The digest marks it so the agent reports it (an accessibility finding) instead of skipping it.
+NO_NAME_MARK = "NO_ACCESSIBLE_NAME"
+_AX_INTERACTIVE_ROLES = (
+    "button", "link", "textbox", "checkbox", "radio", "combobox", "listbox", "menuitem", "tab", "switch",
+)
+
+
 def _format_snapshot_for_llm(snap: Dict[str, Any], max_elems: int = _DIGEST_MAX_ELEMS) -> str:
     lines = [
         f"URL: {snap.get('url', '')}",
@@ -261,25 +295,34 @@ def _format_snapshot_for_llm(snap: Dict[str, Any], max_elems: int = _DIGEST_MAX_
         lines.append(f"SNAPSHOT_ERROR: {snap['error']}")
     elements = snap.get("elements", [])[:max_elems]
     source = snap.get("source", "")
+
+    def _nameless(e: Dict[str, Any]) -> bool:
+        if source == "accessibility_tree":
+            return e.get("role", "") in _AX_INTERACTIVE_ROLES and not (e.get("name") or "").strip()
+        return bool(e.get("noName"))
+
+    nameless_count = sum(1 for e in elements if _nameless(e))
+    if nameless_count:
+        lines.append(
+            f"A11Y: {nameless_count} interactive element(s) have no accessible name "
+            f"(marked {NO_NAME_MARK} below)"
+        )
     for i, e in enumerate(elements):
+        flag = f" {NO_NAME_MARK}" if _nameless(e) else ""
         if source == "accessibility_tree":
             indent = "  " * e.get("depth", 0)
             role = e.get("role", "")
             name = e.get("name") or ""
             value = e.get("value") or ""
-            interactive = role in (
-                "button", "link", "textbox", "checkbox", "radio",
-                "combobox", "listbox", "menuitem", "tab", "switch",
-            )
-            marker = "*" if interactive else "-"
+            marker = "*" if role in _AX_INTERACTIVE_ROLES else "-"
             val_part = f" value={value!r}" if value else ""
-            lines.append(f"{indent}{marker} [{i}] role={role} name={name!r}{val_part}")
+            lines.append(f"{indent}{marker} [{i}] role={role} name={name!r}{val_part}{flag}")
         else:
             marker = "*" if e.get("interactive") else "-"
             label = e.get("testSubj") or e.get("name") or e.get("id") or e.get("text") or ""
             lines.append(
                 f"{marker} [{i}] <{e.get('tag', '')}> role={e.get('role')} "
-                f"sel={e.get('selector')!r} label={label!r}"
+                f"sel={e.get('selector')!r} label={label!r}{flag}"
             )
     if len(snap.get("elements", [])) > max_elems:
         lines.append(f"... (+{len(snap['elements']) - max_elems} more elements truncated)")
@@ -347,9 +390,11 @@ _BRITTLE_SELECTOR_PATTERNS = re.compile(
     | (/{2})                       # XPath descendant //
     | (:nth-child\s*\()            # :nth-child pseudo
     | (:nth-of-type\s*\()          # :nth-of-type pseudo — structural position
+    | (:nth-last-(?:child|of-type)\s*\()  # counted from the end: just as positional
+    | (:(?:first|last|only)-(?:child|of-type)\b)  # :last-of-type & co. pick by position too
     | (>\s*(?:div|span|li|ul|ol|td|tr|th)[\s>+~,\[{$])  # bare positional div/span chains
     """,
-    re.VERBOSE,
+    re.VERBOSE | re.IGNORECASE,
 )
 
 _RESILIENT_SELECTOR_HINTS = (
@@ -592,6 +637,11 @@ def get_browser_command_tool(page: Page):
                 )
         else:
             body.append(f"ERROR: {err}  (Recoverable — try a different selector or action.)")
+            # A text selector that missed an element the digest does list by label: say why, so the
+            # agent fixes its selector instead of reporting it as an app bug.
+            hint = digest.label_hint(str(selector or ""), shown["text"] if shown else snapshot_text)
+            if hint:
+                body.append(f"HINT: {hint}")
         body.append("DOM_SNAPSHOT:")
         body.append(snapshot_text)
         return "\n".join(body)
