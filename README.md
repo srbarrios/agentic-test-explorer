@@ -94,8 +94,8 @@ graph TD
    JSON intents to `execute_browser_command`. The engine:
    - Validates selectors against a resilience policy (rejects XPath / positional CSS at
      runtime).
-   - Executes the command with Playwright and captures an Accessibility Tree / DOM
-     snapshot.
+   - Executes the command with Playwright and captures a compact DOM digest
+     (a pruned DOM walk).
    - Appends every command to an immutable **Action Tape**
      (`report_<thread_id>/action_tape.jsonl`).
    - On bug detection, `generate_reproduction_spec` translates the tape into a runnable

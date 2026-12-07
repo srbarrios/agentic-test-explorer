@@ -814,27 +814,17 @@ _BRITTLE_SELECTOR_PATTERNS = re.compile(r"""
 
 ### DOM Extraction (Snapshot)
 
-For the agent to "see" the page, the engine extracts a compact DOM snapshot using two strategies (engine.py):
+For the agent to "see" the page, the engine extracts a compact digest of it with a **pruned JavaScript DOM walk** (`extract_dom_snapshot` in engine.py). It skips `<script>`, `<style>`, `<svg>` internals and invisible elements, and keeps interactive elements (buttons, links, inputs, selects, summaries), anything with a `data-test-subj` attribute and short visible text. It extracts up to 150 elements and the agent receives the first 80 (see *What the Agent Saw*), one line each:
 
-#### Primary strategy: Playwright Accessibility Tree
-
-```python
-ax_root = await page.accessibility.snapshot(interesting_only=True)
+```
+* [4] <button> role=None sel='html > body > div.toolbar > button:nth-of-type(1)' label='save'
+* [5] <button> role=None sel='html > body > div.toolbar > button.icon-btn:nth-of-type(2)' label='' NO_ACCESSIBLE_NAME
+- [3] <div> role=None sel='html > body > div.toolbar' label='Save ×'
 ```
 
-Playwright provides an **accessibility tree** that already filters out scripts, styles, and invisible elements. It only shows what a real user (or a screen reader) can perceive.
+`*` marks interactive elements. The `sel=` shown is for orientation only: positional selectors such as `:nth-of-type` are rejected if the agent tries to use them. `NO_ACCESSIBLE_NAME` is described in *Elements With No Accessible Name*.
 
-Example output:
-```
-* [0] role=link name='Home'
-* [1] role=button name='Search'
-* [2] role=textbox name='Email' value='user@example.com'
-- [3] role=heading name='Welcome back'
-```
-
-#### Fallback strategy: JavaScript DOM Walk
-
-If the accessibility tree fails (for example, due to browser restrictions), a JavaScript script is executed that traverses the DOM, filtering out unhelpful tags (`<script>`, `<style>`, `<svg>`, etc.).
+> **Why not the accessibility tree?** Earlier versions tried Playwright's accessibility tree first and fell back to this walk. That path called `page.accessibility.snapshot()`, an API that does not exist in the pinned `playwright~=1.58` line, so it could never run and every digest was already the DOM walk. It was removed rather than documented as primary. Porting it to `locator.aria_snapshot()` would drop the selectors from the digest, which changes what the agent sees, and was not done.
 
 ### Action Tape: Immutable Log
 
