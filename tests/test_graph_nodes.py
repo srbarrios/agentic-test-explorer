@@ -53,7 +53,8 @@ async def test_summarizer_is_noop_when_history_is_short():
 
 async def test_summarizer_is_noop_when_messages_have_no_ids():
     node = make_summarizer_node(keep_recent=20)
-    msgs = [HumanMessage(content=f"m{i}") for i in range(60)]
+    # langchain-core >= 1.9 gives every new message an id; id=None keeps the "no id" case this test is about.
+    msgs = [HumanMessage(content=f"m{i}", id=None) for i in range(60)]
     assert await node({"messages": msgs}) == {}
 
 
@@ -74,7 +75,7 @@ async def test_summarizer_replaces_old_history_with_one_summary_in_place():
 
 async def test_summarizer_uses_the_first_old_message_that_has_an_id():
     messages = _history(60)
-    messages[1] = HumanMessage(content="no id")  # first old message cannot be addressed
+    messages[1] = HumanMessage(content="no id", id=None)  # first old message cannot be addressed
 
     out = await make_summarizer_node(keep_recent=20)({"messages": messages})
 
