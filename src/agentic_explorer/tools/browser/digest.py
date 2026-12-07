@@ -84,3 +84,39 @@ def in_digest(selector: str, digest_text: Optional[str]) -> Optional[bool]:
 def unseen_targets(tape: Sequence[Mapping[str, Any]]) -> int:
     """How many recorded steps acted on an element outside the digest the agent was shown."""
     return sum(1 for entry in tape if entry.get("in_digest") is False)
+
+
+_DIGEST_LINE_RE = re.compile(r"sel='([^']*)' label='([^']*)'")
+_POSITION_RE = re.compile(r":nth-of-type\(\d+\)")
+
+
+def _wanted_text(selector: str) -> str:
+    """The visible text a ``has-text()`` / ``text=`` selector looks for ('' for any other selector)."""
+    selector = _ATTR_VALUE_RE.sub(" ", selector or "")
+    for match in _HAS_TEXT_RE.finditer(selector):
+        return _first(match.groups()).strip()
+    engine_text = _TEXT_ENGINE_RE.search(selector.strip())
+    return _first(engine_text.groups()).strip() if engine_text else ""
+
+
+def label_hint(selector: str, digest_text: Optional[str]) -> Optional[str]:
+    """Why a text selector missed, when the digest has an element *labelled* with that text.
+
+    ``has-text`` / ``text=`` match visible text, but the digest label also comes from ``aria-label``
+    and attributes. An agent that clicks ``button:has-text('Close')`` on ``<button aria-label="Close">×``
+    times out and tends to report its own selector as an app bug; this says what to try instead.
+    """
+    wanted = _wanted_text(selector)
+    if not wanted or not digest_text:
+        return None
+    for match in _DIGEST_LINE_RE.finditer(digest_text):
+        element, label = match.groups()
+        if label.strip().lower() == wanted.lower():
+            shown = _POSITION_RE.sub("", element.split(" > ")[-1])
+            return (
+                f"no visible text matched '{wanted}', but the digest lists an element labelled '{label}' ({shown}). "
+                f"{selector.split(':')[0] or 'has-text'} selectors match visible text only and that label may come from "
+                f"its aria-label: try [aria-label='{label}'] (or its [data-test-subj] / #id). "
+                "A timeout here is your selector, not an app bug."
+            )
+    return None

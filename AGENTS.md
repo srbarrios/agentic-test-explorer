@@ -342,7 +342,11 @@ Every mission generates artifacts localized in a `report_<thread_id>/` directory
     2. ARIA labels / roles → `[aria-label='Search']`, `role='dialog'`
     3. Semantic HTML / visible text → `button:has-text('Save')`, `text='Apply'`
     * **Forbidden**: XPath (`//div`), positional CSS (`:nth-child(3)`,
-      `div > span:nth-of-type(2)`). Always call `get_dom_snapshot` first.
+      `div > span:nth-of-type(2)`, `li:last-child`, `p:first-of-type`). Always call `get_dom_snapshot` first.
+    * The digest marks interactive elements with no accessible name as `NO_ACCESSIBLE_NAME` (computed in
+      the page); agents report them as accessibility findings instead of skipping them. A text selector
+      that times out while the digest lists an element *labelled* with that text gets a `HINT:` line
+      (`[aria-label='...']`) so the agent does not report its own selector as a bug.
 * **Graph Builders Are Async**: `orchestration.graph.build_graph(..., tier=...)` is an
   `async` function (it reads procedural memory from the store at construction time). Always
   `await` it. `standard_graph.build_graph` and `advanced_graph.build_advanced_graph` are

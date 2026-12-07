@@ -799,7 +799,9 @@ _BRITTLE_SELECTOR_PATTERNS = re.compile(r"""
     | (/{2})                 # Descendant XPath: //div[@class='x']
     | (:nth-child\s*\()      # Positional CSS: li:nth-child(3)
     | (:nth-of-type\s*\()    # Positional CSS: div:nth-of-type(2)
-""")
+    | (:nth-last-(?:child|of-type)\s*\()  # counted from the end
+    | (:(?:first|last|only)-(?:child|of-type)\b)  # li:first-child, p:last-of-type, ...
+""", re.IGNORECASE)
 
 # PREFERRED selectors (resilient, survive DOM refactoring):
 # 1. data-test-subj -> [data-test-subj='myButton']
@@ -970,6 +972,19 @@ If `auth.json` was loaded and the saved session expires, the app redirects to a 
 * it shows a password field right after the page changed, on a path that is not about passwords or accounts (`/settings`, `/profile`, `/register`, ...), which covers apps whose login lives at `/`.
 
 It does not fire when no session was loaded, when the agent navigated to a login URL on purpose, or when it already typed a password itself (it is logging in). On detection the tape entry gets `"auth_required": true`, the agent is told to end its turn with `<bugs_found>[]</bugs_found>`, and the run is drained with the same mechanism as Ctrl-C: the current step finishes, the checkpoint is saved and the process exits with status 130. Run `agent-auth` and then the same command again; the mission resumes with its tape. `tape_meta.json` keeps the fingerprint of the first run in `auth_state` and appends each later, different `auth.json` to `auth_history` (hash and modification time only). There is no live re-authentication inside a running mission and no 2FA automation: `agent-auth` waits 15 s for the post-login selector.
+
+### Elements With No Accessible Name
+
+An icon-only button (no text, no `aria-label`, no `title`, no test id) cannot be targeted with a stable selector, and a screen reader announces it as just "button". The digest the agent receives therefore marks every interactive element that has no accessible name (computed in the page with the usual rules: `aria-label`, `aria-labelledby`, an associated `<label>`, `title`, `alt`, `value`, `placeholder` or visible text) with `NO_ACCESSIBLE_NAME`, and starts with a line counting them:
+
+```
+A11Y: 2 interactive element(s) have no accessible name (marked NO_ACCESSIBLE_NAME below)
+* [5] <button> role=None sel='div.toolbar > button.icon-btn:nth-of-type(2)' label='' NO_ACCESSIBLE_NAME
+```
+
+The agent prompt says that such an element is an accessibility defect by itself: do not skip it, do not look for a way to click it, report it in `<bugs_found>` with `observed` (what it is and where) and `expected` (a text, `aria-label` or `title`). The marker is computed by the page, not by the model; reporting it is still the model's decision.
+
+The same prompt separates a selector failure from an app bug, and the engine backs it up: when a `has-text()` / `text=` selector times out and the digest lists an element *labelled* with that text (its label comes from `aria-label` or an attribute, not visible text), the error carries a `HINT:` line suggesting `[aria-label='...']`. Without it a model tends to report its own selector as a bug. The selector policy also rejects `:first-child`, `:last-child`, `:first-of-type`, `:last-of-type`, `:only-*` and `:nth-last-*`, which pick by position just like `:nth-child`.
 
 ### What the Agent Saw: Step Snapshots
 
