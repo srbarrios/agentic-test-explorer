@@ -284,7 +284,7 @@ numpy==2.4.4
     #   numexpr
 openai==3.58.0
     # via langchain-openai
-orjson==3.11.9
+orjson==3.13.0
     # via
     #   langgraph-sdk
     #   langsmith
@@ -326,7 +326,7 @@ protobuf==6.33.6
     #   proto-plus
 py-cpuinfo==9.0.0
     # via pytest-benchmark
-pyarrow==23.0.1
+pyarrow==26.0.1
     # via langchain-google-vertexai
 pyasn1==0.6.5
     # via pyasn1-modules
